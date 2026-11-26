@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>3D Mobil Uzaktan Araç</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; touch-action: none; }
+    body { margin: 0; overflow: hidden; background: #18202c; font-family: sans-serif; color: #f1f5f9; }
+    #hud {
+      position: fixed; top: 10px; left: 10px; right: 10px; z-index: 10;
+      background: rgba(15, 23, 42, 0.85); padding: 10px 12px; border-radius: 10px;
+      border: 1px solid rgba(255,255,255,0.12); display: flex; flex-direction: column; gap: 6px;
+    }
+    .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    input { padding: 6px 8px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #fff; flex: 1; min-width: 120px; }
+    button { padding: 7px 10px; border-radius: 6px; border: none; background: #2563eb; color: #fff; font-weight: 600; font-size: 13px; }
+    button.secondary { background: #334155; }
+    #status { font-size: 12px; color: #93c5fd; }
+
+    #controls {
+      position: fixed; bottom: 18px; left: 14px; right: 14px; z-index: 10;
+      display: flex; justify-content: space-between; align-items: flex-end; pointer-events: none;
+    }
+    .pad { display: flex; gap: 10px; pointer-events: auto; }
+    .touch-btn {
+      width: 64px; height: 64px; border-radius: 16px;
+      background: rgba(30, 41, 59, 0.82); border: 1px solid rgba(255,255,255,0.2);
+      color: #f8fafc; font-size: 20px; font-weight: bold;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .touch-btn:active { background: rgba(59, 130, 246, 0.85); transform: scale(0.96); }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.169.0/build/three.module.js"
+      }
+    }
+  </script>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+</head>
+<body>
+  <div id="hud">
+    <div class="row">
+      <button id="createBtn">Oda Kur</button>
+      <input id="roomInput" placeholder="Oda Kodu" />
+      <button id="joinBtn" class="secondary">Katıl</button>
+    </div>
+    <div id="status">Durum: Bağlantı bekleniyor</div>
+  </div>
+
+  <div id="controls">
+    <div class="pad">
+      <div class="touch-btn" id="btnLeft">◀</div>
+      <div class="touch-btn" id="btnRight">▶</div>
+    </div>
+    <div class="pad">
+      <div class="touch-btn" id="btnBack">▼</div>
+      <div class="touch-btn" id="btnGas">▲</div>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#233044');
+    scene.fog = new THREE.Fog('#233044', 60, 180);
+
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 300);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    scene.add(new THREE.HemisphereLight('#dbeafe', '#334155', 1.1));
+    const dirLight = new THREE.DirectionalLight('#ffffff', 1.2);
+    dirLight.position.set(30, 50, 20);
+    scene.add(dirLight);
+
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(300, 300),
+      new THREE.MeshStandardMaterial({ color: '#3b4d3b', roughness: 0.9 })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    scene.add(ground);
+    scene.add(new THREE.GridHelper(300, 60, '#64748b', '#475569'));
+
+    function makeCar(color) {
+      const group = new THREE.Group();
+      const body = new THREE.Mesh(
+        new THREE.BoxGeometry(2, 0.9, 4),
+        new THREE.MeshStandardMaterial({ color, roughness: 0.4 })
+      );
+      body.position.y = 0.7;
+      group.add(body);
+      return group;
+    }
+
+    const myCar = makeCar('#38bdf8');
+    scene.add(myCar);
+
+    const peerCar = makeCar('#f97316');
+    peerCar.visible = false;
+    scene.add(peerCar);
+
+    const input = { gas: false, back: false, left: false, right: false };
+    function bindTouch(id, key) {
+      const el = document.getElementById(id);
+      const on = (e) => { e.preventDefault(); input[key] = true; };
+      const off = (e) => { e.preventDefault(); input[key] = false; };
+      el.addEventListener('touchstart', on, { passive: false });
+      el.addEventListener('touchend', off, { passive: false });
+      el.addEventListener('touchcancel', off, { passive: false });
+      el.addEventListener('mousedown', on);
+      window.addEventListener('mouseup', off);
+    }
+    bindTouch('btnGas', 'gas');
+    bindTouch('btnBack', 'back');
+    bindTouch('btnLeft', 'left');
+    bindTouch('btnRight', 'right');
+
+    let speed = 0;
+    const state = { x: 0, z: 0, rotY: 0 };
+
+    let peer = null;
+    let conn = null;
+    const statusEl = document.getElementById('status');
+
+    function setupConnection(connection) {
+      conn = connection;
+      conn.on('open', () => {
+        statusEl.textContent = 'Durum: Bağlantı kuruldu!';
+        peerCar.visible = true;
+      });
+      conn.on('data', data => {
+        if (data && data.type === 'pos') {
+          peerCar.visible = true;
+          peerCar.position.set(data.x, 0, data.z);
+          peerCar.rotation.y = data.rotY;
+        }
+      });
+      conn.on('close', () => {
+        statusEl.textContent = 'Durum: Bağlantı kapandı.';
+        peerCar.visible = false;
+      });
+    }
+
+    document.getElementById('createBtn').addEventListener('click', () => {
+      const code = 'ARABA-' + Math.random().toString(36).substring(2, 6).toUpperCase();
+      peer = new Peer(code);
+      peer.on('open', id => {
+        statusEl.textContent = `Oda Kuruldu: ${id} (Arkadaşına gönder)`;
+      });
+      peer.on('connection', connection => setupConnection(connection));
+      peer.on('error', err => statusEl.textContent = 'Hata: ' + err.type);
+    });
+
+    document.getElementById('joinBtn').addEventListener('click', () => {
+      const targetId = document.getElementById('roomInput').value.trim();
+      if (!targetId) return;
+      peer = new Peer();
+      peer.on('open', () => {
+        statusEl.textContent = 'Odaya bağlanılıyor...';
+        const connection = peer.connect(targetId);
+        setupConnection(connection);
+      });
+      peer.on('error', err => statusEl.textContent = 'Hata: ' + err.type);
+    });
+
+    let lastSend = 0;
+    function animate(now) {
+      requestAnimationFrame(animate);
+
+      const accel = (input.gas ? 1 : 0) - (input.back ? 1 : 0);
+      const steer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+
+      speed += accel * 0.025;
+      speed *= 0.96;
+      if (Math.abs(speed) > 0.002) {
+        state.rotY += steer * 0.035 * Math.sign(speed);
+      }
+      state.x += Math.sin(state.rotY) * speed;
+      state.z += Math.cos(state.rotY) * speed;
+
+      myCar.position.set(state.x, 0, state.z);
+      myCar.rotation.y = state.rotY;
+
+      const camOffset = new THREE.Vector3(0, 7, -12).applyAxisAngle(new THREE.Vector3(0, 1, 0), state.rotY);
+      camera.position.lerp(myCar.position.clone().add(camOffset), 0.12);
+      camera.lookAt(myCar.position.x, 1.5, myCar.position.z);
+
+      if (conn && conn.open && now - lastSend > 50) {
+        lastSend = now;
+        conn.send({ type: 'pos', x: state.x, z: state.z, rotY: state.rotY });
+      }
+
+      renderer.render(scene, camera);
+    }
+    requestAnimationFrame(animate);
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
